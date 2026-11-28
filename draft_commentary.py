@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""God Child Media commentary drafter.
+
+Finds listings that have human-verified facts but no commentary yet, asks an AI
+model for a short factual draft, checks the draft against the facts, and saves it
+to listing_posts as a DRAFT marked ai_assisted. A person reviews and publishes it
+in the Business Index Editor. Standard library only.
+
+Environment:
+  SUPABASE_SERVICE_KEY   required (repo secret)
+  GROQ_API_KEY           optional, tried first
+  GEMINI_API_KEY         optional, tried second
+  MAX_DRAFTS             drafts per run (default 3)
+  DRY_RUN=1              print drafts without saving
+  LISTING_SLUG           only draft this listing slug
+  PROVIDER_ORDER         default "groq,gemini"
+  GROQ_MODEL, GEMINI_MODEL   optional model overrides
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections import Counter
+
+SUPABASE_URL = "https://oobwtogzkvjgaghwpzxs.supabase.co"
+UA = "gcm-commentary-drafter/1.0"
+PAGE_SIZE = 1000
+MIN_RECORDS = 1
+MIN_POINTS = 3
+MIN_HUMAN_CHECKS = 1
+MIN_WORDS = 110
+MAX_WORDS = 420
+PAUSE_SECONDS = 13
+LOAD_NOTE = "Load date shown; original portal check date not recorded."
+WHEELCHAIR = [("wheelchair_entrance", "Entrance"), ("wheelchair_parking", "Parking"),
+              ("wheelchair_restroom", "Restroom"), ("wheelchair_seating", "Seating")]
+WHEEL_KEYS = {key for key, _ in WHEELCHAIR}
+RECORD_LABELS = {
+    "health_inspection": "Health inspection",
+    "sos_corp_search": "Georgia Secretary of State business search",
+    "tradename_registry": "Local trade-name registry",
+    "city_business_account": "City business account",
+    "alcohol_license": "Alcohol license",
+    "building_permit": "Building permit",
+}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+          "August", "September", "October", "November", "December"]
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
+HYPE = ["delicious", "amazing", "mouthwatering", "must-try", "must try", "hidden gem",
+        "legendary", "unforgettable", "best in", "to die for", "foodie", "cozy", "vibrant",
+        "mouth-watering", "world-class"]
+NOT_ACCESSIBLE = ["not wheelchair accessible", "not accessible", "inaccessible",
+                  "no wheelchair", "no accessible", "lacks wheelchair", "lacks accessible",
+                  "isn't accessible", "is not accessible"]
+ALLOWED_SMALL_NUMBERS = {"1", "2", "3", "4", "100"}
+
+SYSTEM_PROMPT = (
+    "You write short, factual commentary for a business directory page. "
+    "Use ONLY the facts in the JSON the user provides. Never invent or infer anything "
+    "that is not in the facts: no menu items, flavors, atmosphere, hours, prices, history, "
+    "owner names, or review quotes. A value of \"not recorded\" or a missing fact means "
+    "unknown, never \"no\". Never say a business is not wheelchair accessible. Do not give "
+    "health, legal, or safety advice. Write in a plain, neutral tone with no hype words. "
+    "Do not include URLs, web addresses, state control numbers, account numbers, or parcel "
+    "numbers. Mention the business name and its neighborhood or city. "
+    "Output plain text only, with no markdown symbols, between 170 and 280 words, in short "
+    "paragraphs. Begin with one intro paragraph. Then use these section titles, each on its "
+    "own line followed by a blank line: \"What the records show\"; \"Access and ordering\" "
+    "(only if the facts include access or ordering information); \"Worth knowing before you go\". "
+    "In the last section, mention any caveats found in the facts, such as a note on a record, "
+    "a missing record, or a food truck listed at a fixed address, and tell the reader to call "
+    "ahead to confirm.")
+
+
+def key_env(name):
+    return os.environ.get(name, "").strip()
+
+
+def http_json(url, method="GET", headers=None, body=None, timeout=60):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    merged = {"Content-Type": "application/json", "User-Agent": UA}
+    merged.update(headers or {})
+    request = urllib.request.Request(url, data=data, headers=merged, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8")
+            return response.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8", "replace")[:300]
+    except (urllib.error.URLError, TimeoutError) as err:
+        return 0, str(err)[:200]
+
+
+def sb_headers():
+    key = key_env("SUPABASE_SERVICE_KEY")
+    if not key:
+        sys.exit("SUPABASE_SERVICE_KEY is not set")
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = "Bearer " + key
+    return headers
+
+
+def fetch_all(table, order, select="*", extra=""):
+    rows = []
+    offset = 0
+    while True:
+        url = (f"{SUPABASE_URL}/rest/v1/{table}?select={select}&order={order}"
+               f"&limit={PAGE_SIZE}&offset={offset}")
+        if extra:
+            url += "&" + extra
+        status, batch = http_json(url, headers=sb_headers())
+        if status != 200 or not isinstance(batch, list):
+            sys.exit(f"Supabase read failed on {table}: HTTP {status} {str(batch)[:160]}")
+        rows.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            return rows
+        offset += PAGE_SIZE
+
+
+def month_year(value):
+    match = re.match(r"^(\d{4})-(\d{2})", value or "")
+    if match and 1 <= int(match.group(2)) <= 12:
+        return MONTHS[int(match.group(2)) - 1] + " " + match.group(1)
+    return ""
+
+
+def clean_note(note):
+    return (note or "").replace(LOAD_NOTE, "").strip()
+
+
+def dp_value(point):
+    for field in ("value_text", "value_num", "value_bool", "value_json"):
+        if point.get(field) is not None:
+            return point[field]
+    return None
+
+
+def build_facts(listing, county, pts, recs, props, parent_name, child_names, human_checks):
+    access = {}
+    for key, label in WHEELCHAIR:
+        reported = any(p.get("field_key") == key and p.get("value_bool") is True for p in pts)
+        access[label] = "reported accessible" if reported else "not recorded"
+    other = [{"field": p["field_key"].replace("_", " "), "value": dp_value(p)}
+             for p in pts if p.get("field_key") not in WHEEL_KEYS and dp_value(p) is not None]
+    records = []
+    for rec in recs:
+        item = {"record": RECORD_LABELS.get(rec.get("record_type"), rec.get("record_type")),
+                "result": rec.get("result")}
+        for field in ("score", "grade", "violation_count", "record_date"):
+            if rec.get(field) is not None:
+                item[field] = rec[field]
+        if isinstance(rec.get("details"), dict) and rec["details"]:
+            item["details"] = rec["details"]
+        note = clean_note(rec.get("notes"))
+        if note:
+            item["note"] = note
+        records.append(item)
+    site = []
+    for prop in props:
+        entry = {}
+        for field in ("zoning_code", "year_built", "lot_acres", "property_type", "relationship"):
+            if prop.get(field) not in (None, "", "unknown"):
+                entry[field] = prop[field]
+        if entry:
+            site.append(entry)
+    address = ", ".join(p for p in (listing.get("address"), listing.get("suite_or_unit")) if p)
+    facts = {
+        "name": listing.get("name"),
+        "category": listing.get("primary_category"),
+        "business_type": listing.get("business_type"),
+        "neighborhood": listing.get("neighborhood"),
+        "city": listing.get("city"),
+        "county": county.get("name"),
+        "address": address,
+        "phone": [p for p in (listing.get("phone_primary"), listing.get("phone_secondary")) if p],
+        "website": listing.get("website_url"),
+        "public_review_rating": listing.get("rating"),
+        "review_count": listing.get("review_count"),
+        "rating_as_of": month_year(listing.get("rating_as_of")),
+        "wheelchair_access": access,
+        "other_details": other,
+        "public_records": records,
+        "site": site,
+        "part_of": parent_name,
+        "also_at_this_location": child_names,
+        "human_checks_logged": human_checks,
+    }
+    return {k: v for k, v in facts.items() if v not in (None, "", [], {})}
+
+
+def clean_draft(text):
+    text = (text or "").strip()
+    text = re.sub(r"^```[a-z]*\n?|```$", "", text, flags=re.M).strip()
+    text = text.replace("**", "")
+    text = re.sub(r"^#+\s*", "", text, flags=re.M)
+    return text.strip()
+
+
+def normalize_number(token):
+    return token.replace(",", "").rstrip(".")
+
+
+def validate(draft, facts, facts_text):
+    words = len(draft.split())
+    if words < MIN_WORDS or words > MAX_WORDS:
+        return False, f"word count {words}"
+    low = draft.lower()
+    core = (facts.get("name") or "").split(" - ")[0].lower()
+    if core and core not in low:
+        return False, "business name missing"
+    for phrase in HYPE:
+        if phrase in low:
+            return False, "hype word: " + phrase
+    for phrase in NOT_ACCESSIBLE:
+        if phrase in low:
+            return False, "treats unknown as not accessible"
+    if re.search(r"https?://|www\.", low):
+        return False, "contains a URL"
+    facts_low = facts_text.lower()
+    for domain in re.findall(r"\b[a-z0-9-]+\.(?:com|net|org|co|io|shop|biz|us)\b", low):
+        if domain not in facts_low:
+            return False, "domain not in facts: " + domain
+    facts_numbers = facts_low.replace(",", "")
+    for token in re.findall(r"\d[\d,]*\.?\d*", draft):
+        norm = normalize_number(token)
+        if norm and norm not in ALLOWED_SMALL_NUMBERS and norm not in facts_numbers:
+            return False, "number not in facts: " + norm
+    return True, "ok"
+
+
+def call_groq(user):
+    key = key_env("GROQ_API_KEY")
+    if not key:
+        return None, "groq: no key"
+    model = key_env("GROQ_MODEL") or "llama-3.3-70b-versatile"
+    status, data = http_json(
+        "https://api.groq.com/openai/v1/chat/completions", "POST",
+        {"Authorization": "Bearer " + key},
+        {"model": model, "temperature": 0.3, "max_tokens": 900,
+         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                      {"role": "user", "content": user}]})
+    if status == 200 and isinstance(data, dict):
+        try:
+            return data["choices"][0]["message"]["content"], None
+        except (KeyError, IndexError, TypeError):
+            return None, "groq: unexpected response shape"
+    return None, f"groq: HTTP {status}"
+
+
+def call_gemini(user):
+    key = key_env("GEMINI_API_KEY")
+    if not key:
+        return None, "gemini: no key"
+    models = [key_env("GEMINI_MODEL")] if key_env("GEMINI_MODEL") else GEMINI_MODELS
+    last = "gemini: no model worked"
+    for model in models:
+        status, data = http_json(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            "POST", {"x-goog-api-key": key},
+            {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+             "contents": [{"role": "user", "parts": [{"text": user}]}],
+             "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1200}})
+        if status == 200 and isinstance(data, dict):
+            candidates = data.get("candidates") or [{}]
+            parts = ((candidates[0].get("content") or {}).get("parts")) or []
+            text = "".join(p.get("text", "") for p in parts)
+            if text.strip():
+                return text, None
+            last = f"gemini {model}: empty response"
+        elif status in (400, 404):
+            last = f"gemini {model}: HTTP {status}"
+            continue
+        else:
+            return None, f"gemini {model}: HTTP {status}"
+    return None, last
+
+
+PROVIDERS = {"groq": call_groq, "gemini": call_gemini}
+
+
+def generate(user, facts, facts_text):
+    order = [p.strip() for p in (key_env("PROVIDER_ORDER") or "groq,gemini").split(",") if p.strip()]
+    for name in order:
+        caller = PROVIDERS.get(name)
+        if not caller:
+            continue
+        for attempt in (1, 2):
+            text, err = caller(user)
+            if err and "429" in err and attempt == 1:
+                print(f"  {name} rate limited; waiting 25s")
+                time.sleep(25)
+                continue
+            break
+        if err:
+            print(f"  {err}")
+            continue
+        draft = clean_draft(text)
+        ok, reason = validate(draft, facts, facts_text)
+        if ok:
+            return draft, name
+        print(f"  {name} draft rejected: {reason}")
+    return None, None
+
+
+def pick_candidates(listings, commented, only):
+    points = Counter(r["listing_id"] for r in fetch_all(
+        "listing_data_points", "listing_id.asc,field_key.asc,source.asc",
+        select="listing_id", extra="is_public=eq.true"))
+    found = Counter(r["listing_id"] for r in fetch_all(
+        "public_records", "listing_id.asc,record_type.asc,retrieved_at.asc",
+        select="listing_id", extra="is_public=eq.true&result=eq.found"))
+    humans = Counter(r["listing_id"] for r in fetch_all(
+        "listing_verifications", "listing_id.asc,checked_at.desc,id.asc",
+        select="listing_id",
+        extra="checked_by_kind=eq.human&result=in.(confirmed,corrected)"))
+    eligible = []
+    for row in listings:
+        lid = row["id"]
+        if lid in commented or (only and row.get("slug") != only):
+            continue
+        if (humans[lid] >= MIN_HUMAN_CHECKS and found[lid] >= MIN_RECORDS
+                and points[lid] >= MIN_POINTS):
+            eligible.append((found[lid] + points[lid], row))
+    eligible.sort(key=lambda pair: (-pair[0], (pair[1].get("name") or "").lower()))
+    return [row for _, row in eligible], humans
+
+
+def load_listing_facts(listing, county, human_checks):
+    lid = listing["id"]
+    pts = fetch_all("listing_data_points", "field_key.asc,source.asc",
+                    extra=f"listing_id=eq.{lid}&is_public=eq.true")
+    recs = fetch_all("public_records", "record_type.asc,retrieved_at.asc",
+                     extra=f"listing_id=eq.{lid}&is_public=eq.true")
+    links = fetch_all("listing_properties", "property_id.asc",
+                      select="property_id,relationship", extra=f"listing_id=eq.{lid}")
+    props = []
+    for link in links:
+        found = fetch_all(
+            "properties", "id.asc",
+            select="id,zoning_code,year_built,lot_acres,property_type",
+            extra=f"id=eq.{link['property_id']}")
+        for prop in found:
+            prop["relationship"] = link.get("relationship")
+            props.append(prop)
+    parent_name = None
+    if listing.get("parent_listing_id"):
+        parents = fetch_all("listings", "id.asc", select="id,name",
+                            extra=f"id=eq.{listing['parent_listing_id']}")
+        parent_name = parents[0]["name"] if parents else None
+    children = fetch_all("listings", "name.asc", select="name",
+                         extra=f"parent_listing_id=eq.{lid}")
+    return build_facts(listing, county, pts, recs, props, parent_name,
+                       [c["name"] for c in children], human_checks)
+
+
+def save_draft(listing, county, draft):
+    name = listing.get("name") or "this business"
+    payload = {
+        "slug": f"{county['slug']}-{listing['slug']}-notes",
+        "title": ("Our notes on " + name)[:120],
+        "body_md": draft,
+        "listing_id": listing["id"],
+        "county_id": listing.get("county_id"),
+        "category_id": listing.get("category_id"),
+        "author_type": "ai_assisted",
+        "status": "draft",
+    }
+    headers = sb_headers()
+    headers["Prefer"] = "return=minimal"
+    status, data = http_json(f"{SUPABASE_URL}/rest/v1/listing_posts", "POST", headers, payload)
+    if status in (200, 201, 204):
+        return True, "saved as draft"
+    if status == 409:
+        return False, "a post with that slug already exists"
+    return False, f"save failed: HTTP {status} {str(data)[:120]}"
+
+
+def main():
+    dry = key_env("DRY_RUN") == "1"
+    only = key_env("LISTING_SLUG")
+    try:
+        limit = int(key_env("MAX_DRAFTS") or "3")
+    except ValueError:
+        limit = 3
+    if not (key_env("GROQ_API_KEY") or key_env("GEMINI_API_KEY")):
+        sys.exit("No model key set: add GROQ_API_KEY or GEMINI_API_KEY")
+    listings = fetch_all("listings", "slug.asc")
+    counties = {c["id"]: c for c in fetch_all("counties", "slug.asc")}
+    commented = {p["listing_id"] for p in fetch_all(
+        "listing_posts", "slug.asc", select="listing_id") if p.get("listing_id")}
+    candidates, humans = pick_candidates(listings, commented, only)
+    print(f"{len(listings)} listings, {len(commented)} with commentary, "
+          f"{len(candidates)} eligible for a draft, drafting up to {limit}"
+          f"{' (dry run)' if dry else ''}")
+    saved = skipped = 0
+    for listing in candidates[:limit]:
+        county = counties.get(listing.get("county_id"))
+        label = listing.get("name")
+        if not county:
+            print(f"- {label}: skipped, county not found")
+            skipped += 1
+            continue
+        facts = load_listing_facts(listing, county, humans[listing["id"]])
+        facts_text = json.dumps(facts, ensure_ascii=False, indent=2)
+        user = ("Write the commentary for this listing using only these facts.\n\n" + facts_text)
+        print(f"- {label}")
+        draft, provider = generate(user, facts, facts_text)
+        if not draft:
+            print("  skipped: no draft passed the checks")
+            skipped += 1
+            continue
+        print(f"  draft by {provider}, {len(draft.split())} words")
+        if dry:
+            print("  ---")
+            print(draft)
+            print("  ---")
+            saved += 1
+        else:
+            ok, message = save_draft(listing, county, draft)
+            print(f"  {message}")
+            saved += 1 if ok else 0
+            skipped += 0 if ok else 1
+        time.sleep(PAUSE_SECONDS)
+    print(f"done: {saved} {'previewed' if dry else 'saved'}, {skipped} skipped")
+
+
+if __name__ == "__main__":
+    main()
