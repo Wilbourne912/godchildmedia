@@ -1,0 +1,55 @@
+name: Inspect SAGIS Misses
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect-sagis-misses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install httpx
+        run: pip install httpx
+
+      - name: Query SAGIS Layer 27 for 5 unmatched addresses
+        run: |
+          python3 - << 'EOF'
+          import httpx
+
+          url = "https://pub.sagis.org/arcgis/rest/services/OpenData/Parcels/MapServer/27/query"
+          queries = [
+              ("its-a-jerk-shack (610 US-80)", "PropAddress_Num = '610'"),
+              ("krazy-tacos (1505 Dean Forest Rd)", "PropAddress_Num = '1505' AND UPPER(PropAddress_Full) LIKE '%DEAN%'"),
+              ("nom-nom-poke-shop (1821 Bull St)", "PropAddress_Num = '1821' AND UPPER(PropAddress_Full) LIKE '%BULL%'"),
+              ("the-little-crown-by-pie-society (19 Jefferson St)", "PropAddress_Num = '19' AND UPPER(PropAddress_Full) LIKE '%JEFFERSON%'"),
+              ("yia-yias-kitchen-and-marketplace (3113 Habersham St)", "PropAddress_Num = '3113' AND UPPER(PropAddress_Full) LIKE '%HABERSHAM%'"),
+          ]
+
+          with httpx.Client(timeout=20.0, headers={"User-Agent": "GCM-912-Inspect/1.0"}) as client:
+              for label, where in queries:
+                  resp = client.get(
+                      url,
+                      params={
+                          "where": where,
+                          "outFields": "PIN,PropAddress_Full,PropAddress_Num,PropAddress_StreetName,PropAddress_StreetType,PropAddress_Zip,Property_Use,Owner",
+                          "returnGeometry": "false",
+                          "resultRecordCount": "25",
+                          "f": "json",
+                      },
+                  ).json()
+                  feats = resp.get("features", [])
+                  print(f"\n=== {label} ({len(feats)} hits) ===")
+                  for f in feats[:10]:
+                      a = f.get("attributes") or {}
+                      print(
+                          f"  PIN={a.get('PIN')} | Full={a.get('PropAddress_Full')} | "
+                          f"Num={a.get('PropAddress_Num')} | Street={a.get('PropAddress_StreetName')} | "
+                          f"Type={a.get('PropAddress_StreetType')} | Zip={a.get('PropAddress_Zip')} | "
+                          f"Use={a.get('Property_Use')} | Owner={a.get('Owner')}"
+                      )
+          EOF
+          
