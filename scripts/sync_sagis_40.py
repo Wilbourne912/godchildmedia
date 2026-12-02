@@ -379,7 +379,7 @@ def main() -> None:
                 client,
                 "POST",
                 f"{SUPABASE_URL}/rest/v1/properties",
-                params={"on_conflict": "parcel_id"},
+                params={"on_conflict": "county_id,parcel_id"},
                 json_body=prop_payload,
                 headers=sb_headers("resolution=merge-duplicates,return=representation"),
             )
