@@ -374,6 +374,7 @@ def main() -> None:
                 "year_built": year_built if isinstance(year_built, int) and year_built > 0 else None,
                 "lot_acres": attrs.get("Acres"),
                 "property_type": clean_str(attrs.get("Commercial_Cat") or attrs.get("Land_Use_1")) or None,
+                "county_id": chatham_id,
             }
             prop_rows = http_json_retry(
                 client,
