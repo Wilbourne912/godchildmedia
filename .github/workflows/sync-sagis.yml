@@ -1,0 +1,35 @@
+name: Sync SAGIS Parcels to Supabase
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (true = match addresses & log without writing to Supabase)"
+        required: false
+        default: "false"
+
+jobs:
+  sync-sagis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install httpx usaddress
+
+      - name: Run SAGIS sync for Chatham listings
+        env:
+          SUPABASE_URL: https://oobwtogzkvjgaghwpzxs.supabase.co
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: python scripts/sync_sagis_40.py
+        
