@@ -1,0 +1,48 @@
+name: SAGIS ArcGIS Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      layer_id:
+        description: "SAGIS Parcels MapServer layer ID (default 27)"
+        required: false
+        default: "27"
+      where_clause:
+        description: "ArcGIS SQL WHERE filter (default 1=1)"
+        required: false
+        default: "1=1"
+      limit:
+        description: "Number of sample records to fetch"
+        required: false
+        default: "5"
+
+jobs:
+  probe-sagis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install httpx
+        run: pip install --upgrade pip && pip install httpx
+
+      - name: Run SAGIS probe
+        env:
+          SAGIS_LAYER_ID: ${{ github.event.inputs.layer_id }}
+          SAGIS_WHERE: ${{ github.event.inputs.where_clause }}
+          SAGIS_LIMIT: ${{ github.event.inputs.limit }}
+        run: python scripts/sagis_probe.py
+
+      - name: Upload sagis_sample.json artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sagis-sample-output
+          path: sagis_sample.json
+          if-no-files-found: warn
+          
