@@ -51,6 +51,25 @@ def parse_positive_float(val) -> float | None:
         return None
 
 
+def print_code_domains() -> None:
+    try:
+        meta_url = SAGIS_QUERY_URL.rsplit("/query", 1)[0] + "?f=json"
+        resp = requests.get(meta_url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+        for field in resp.json().get("fields", []):
+            if field.get("name") not in ("Commercial_Cat", "Property_Use"):
+                continue
+            coded = (field.get("domain") or {}).get("codedValues") or []
+            if not coded:
+                print(f"Domain for {field['name']}: none published")
+                continue
+            print(f"Domain for {field['name']}: {len(coded)} codes")
+            for cv in coded:
+                print(f"  {cv.get('code')} = {cv.get('name')}")
+    except Exception as exc:
+        print(f"Could not read code domains: {exc}")
+
+
 def query_sagis_by_address(street: str) -> list[dict]:
     safe_street = street.replace("'", "''")
     params = {
@@ -128,6 +147,8 @@ def lookup_existing_pin(listing_id) -> str:
 
 
 def main():
+    print_code_domains()
+
     county_res = (
         supabase.table("counties")
         .select("id")
@@ -198,8 +219,7 @@ def main():
             "year_built": year_built,
             "building_sqft": extract_building_sqft(attrs),
             "lot_acres": parse_positive_float(attrs.get("Acres")),
-            "property_type": clean_str(attrs.get("Commercial_Cat") or attrs.get("Land_Use_1"))
-            or None,
+            "property_type": None,
             "owner_of_record": owner_of_record,
             "source_url": f"{SAGIS_QUERY_URL}?where=PIN%3D%27{pin}%27&outFields=*&f=json",
             "retrieved_at": retrieved_date,
