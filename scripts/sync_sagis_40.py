@@ -20,6 +20,14 @@ SAGIS_QUERY_URL = (
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; GCM-Sync/1.0)"}
 
+DIRECTIONS = {"N", "S", "E", "W", "NE", "NW", "SE", "SW"}
+STREET_TYPES = {
+    "ST", "STREET", "AVE", "AV", "AVENUE", "DR", "DRIVE", "RD", "ROAD",
+    "BLVD", "BOULEVARD", "LN", "LANE", "CIR", "CIRCLE", "CT", "COURT",
+    "PL", "PLACE", "PKWY", "PARKWAY", "HWY", "HIGHWAY", "WAY", "TER",
+    "TERRACE", "TRL", "TRAIL", "SQ", "SQUARE",
+}
+
 
 def clean_str(val) -> str:
     return str(val).strip() if val is not None else ""
@@ -29,6 +37,18 @@ def normalize_street(addr: str) -> str:
     street = addr.split(",")[0].strip().upper()
     street = re.sub(r"\s+(UNIT|STE|SUITE|APT|BLDG|#).*$", "", street)
     return re.sub(r"\s+", " ", street)
+
+
+def split_street(street: str) -> tuple[str | None, str | None]:
+    tokens = street.split()
+    if len(tokens) < 2 or not tokens[0].isdigit():
+        return None, None
+    number = tokens[0]
+    rest = [t for t in tokens[1:] if t not in DIRECTIONS]
+    if rest and rest[-1] in STREET_TYPES:
+        rest = rest[:-1]
+    core = " ".join(rest)
+    return number, (core or None)
 
 
 def parse_positive_int(val) -> int | None:
@@ -51,29 +71,9 @@ def parse_positive_float(val) -> float | None:
         return None
 
 
-def print_code_domains() -> None:
-    try:
-        meta_url = SAGIS_QUERY_URL.rsplit("/query", 1)[0] + "?f=json"
-        resp = requests.get(meta_url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-        for field in resp.json().get("fields", []):
-            if field.get("name") not in ("Commercial_Cat", "Property_Use"):
-                continue
-            coded = (field.get("domain") or {}).get("codedValues") or []
-            if not coded:
-                print(f"Domain for {field['name']}: none published")
-                continue
-            print(f"Domain for {field['name']}: {len(coded)} codes")
-            for cv in coded:
-                print(f"  {cv.get('code')} = {cv.get('name')}")
-    except Exception as exc:
-        print(f"Could not read code domains: {exc}")
-
-
-def query_sagis_by_address(street: str) -> list[dict]:
-    safe_street = street.replace("'", "''")
+def sagis_where(where: str) -> list[dict]:
     params = {
-        "where": f"UPPER(PropAddress_Full) LIKE '{safe_street}%'",
+        "where": where,
         "outFields": "*",
         "returnGeometry": "false",
         "f": "json",
@@ -86,6 +86,19 @@ def query_sagis_by_address(street: str) -> list[dict]:
     return [f.get("attributes", {}) for f in data.get("features", [])]
 
 
+def query_sagis_by_address(street: str) -> list[dict]:
+    safe_street = street.replace("'", "''")
+    return sagis_where(f"UPPER(PropAddress_Full) LIKE '{safe_street}%'")
+
+
+def query_sagis_by_number_and_name(number: str, core: str) -> list[dict]:
+    safe_core = core.replace("'", "''")
+    return sagis_where(
+        f"UPPER(PropAddress_Full) LIKE '{number} %' "
+        f"AND UPPER(PropAddress_Full) LIKE '%{safe_core}%'"
+    )
+
+
 def pick_best_candidate(candidates: list[dict], normalized_street: str) -> dict | None:
     for attrs in candidates:
         prop_addr = re.sub(r"\s+", " ", clean_str(attrs.get("PropAddress_Full")).upper())
@@ -94,21 +107,19 @@ def pick_best_candidate(candidates: list[dict], normalized_street: str) -> dict 
     return candidates[0] if len(candidates) == 1 else None
 
 
+def pick_single_parcel(candidates: list[dict]) -> dict | None:
+    by_pin = {}
+    for attrs in candidates:
+        pin = clean_str(attrs.get("PIN"))
+        if pin:
+            by_pin.setdefault(pin, attrs)
+    return next(iter(by_pin.values())) if len(by_pin) == 1 else None
+
+
 def query_sagis_by_pin(pin: str) -> dict | None:
     safe_pin = pin.strip().replace("'", "''")
-    params = {
-        "where": f"PIN = '{safe_pin}'",
-        "outFields": "*",
-        "returnGeometry": "false",
-        "f": "json",
-    }
-    resp = requests.get(SAGIS_QUERY_URL, params=params, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
-    if "error" in data:
-        raise RuntimeError(f"SAGIS API error: {data['error']}")
-    features = data.get("features", [])
-    return features[0].get("attributes") if features else None
+    features = sagis_where(f"PIN = '{safe_pin}'")
+    return features[0] if features else None
 
 
 def extract_building_sqft(attrs: dict) -> int | None:
@@ -147,8 +158,6 @@ def lookup_existing_pin(listing_id) -> str:
 
 
 def main():
-    print_code_domains()
-
     county_res = (
         supabase.table("counties")
         .select("id")
@@ -168,9 +177,9 @@ def main():
     print(f"Found {len(listings)} Chatham County listings to process.")
 
     matched = 0
+    fallback_matched = 0
     unmatched = 0
     errors = 0
-    keys_printed = False
     retrieved_date = datetime.now(timezone.utc).date().isoformat()
 
     for idx, row in enumerate(listings, 1):
@@ -178,6 +187,7 @@ def main():
         raw_addr = clean_str(row.get("address"))
 
         attrs = None
+        used_fallback = False
         try:
             existing_pin = lookup_existing_pin(listing_id)
             if existing_pin:
@@ -187,6 +197,12 @@ def main():
                 if street:
                     candidates = query_sagis_by_address(street)
                     attrs = pick_best_candidate(candidates, street)
+                    if not attrs:
+                        number, core = split_street(street)
+                        if number and core:
+                            fallback = query_sagis_by_number_and_name(number, core)
+                            attrs = pick_single_parcel(fallback)
+                            used_fallback = attrs is not None
         except Exception as exc:
             errors += 1
             print(f"[{idx}/{len(listings)}] Error querying '{raw_addr}': {exc}")
@@ -200,10 +216,6 @@ def main():
             time.sleep(0.25)
             continue
 
-        if not keys_printed:
-            print(f"SAGIS attribute keys (first match): {sorted(attrs.keys())}")
-            keys_printed = True
-
         year_built = parse_positive_int(attrs.get("YearBuilt")) or parse_positive_int(
             attrs.get("Effective_YB")
         )
@@ -215,7 +227,7 @@ def main():
             "county_id": chatham_id,
             "parcel_id": pin,
             "address": clean_str(attrs.get("PropAddress_Full")) or raw_addr,
-            "zoning_code": clean_str(attrs.get("Property_Use")) or None,
+            "zoning_code": None,
             "year_built": year_built,
             "building_sqft": extract_building_sqft(attrs),
             "lot_acres": parse_positive_float(attrs.get("Acres")),
@@ -247,10 +259,20 @@ def main():
             continue
 
         matched += 1
-        print(f"[{idx}/{len(listings)}] MATCHED PIN {pin} <- {raw_addr}")
+        if used_fallback:
+            fallback_matched += 1
+            print(
+                f"[{idx}/{len(listings)}] MATCHED (fallback) PIN {pin} "
+                f"<- {raw_addr} => SAGIS: {prop_payload['address']}"
+            )
+        else:
+            print(f"[{idx}/{len(listings)}] MATCHED PIN {pin} <- {raw_addr}")
         time.sleep(0.25)
 
-    print(f"\nDone. Matched: {matched} | Unmatched: {unmatched} | Errors: {errors}")
+    print(
+        f"\nDone. Matched: {matched} (fallback: {fallback_matched}) | "
+        f"Unmatched: {unmatched} | Errors: {errors}"
+    )
 
     if errors > 0 and matched == 0:
         sys.exit(1)
