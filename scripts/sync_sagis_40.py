@@ -14,8 +14,8 @@ SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABA
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 SAGIS_QUERY_URL = (
-    "https://pubgis.sagis.org/arcgis/rest/services/"
-    "OpenData/OpenData_All/MapServer/27/query"
+    "https://pub.sagis.org/arcgis/rest/services/"
+    "OpenData/Parcels/MapServer/27/query"
 )
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; GCM-Sync/1.0)"}
