@@ -16,6 +16,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
+from datetime import date
 from pathlib import Path
 
 SITE = "https://www.godchildmedia.com"
@@ -74,43 +75,113 @@ DP_LABELS = {
     "business_owner": "Business owner",
 }
 
+BG_IMAGE = STORAGE_BASE + "media-files/gcm_celeste_side.webp"
+FONTS_URL = ("https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700"
+             "&family=Inter:wght@300;400;500;600&display=swap")
+DEFAULT_NAV = [("AI Services & Products", "/"), ("GCM Blog", "/blog/"),
+               ("Business Index", "/georgia/chatham/"), ("FirstBorn 912", "/firstborn912/bio/"),
+               ("Valerie Wilbourne", "/valerie/bio/"), ("Vincent Wilbourne", "/vincent/bio/"),
+               ("Lists", "/lists/")]
+DEFAULT_FOOTER = [("AI Services & Products", "/"), ("GCM Blog", "/blog/"),
+                  ("Business Index", "/georgia/chatham/"), ("FirstBorn 912", "/firstborn912/bio/"),
+                  ("Join the Supporters List", "/firstborn912/"), ("Valerie Wilbourne", "/valerie/bio/"),
+                  ("Vincent Wilbourne", "/vincent/bio/"), ("Lists", "/lists/")]
+NAV_LINKS = list(DEFAULT_NAV)
+FOOTER_LINKS = list(DEFAULT_FOOTER)
+LABEL_KEYS = ("label", "title", "name", "text")
+URL_KEYS = ("url", "href", "link", "path")
+ACTIVE_KEYS = ("is_active", "active", "enabled", "visible", "is_visible", "published")
+ORDER_KEYS = ("sort_order", "position", "order_index", "display_order", "order", "sort", "rank")
+PLACE_KEYS = ("placement", "location", "area", "kind", "type", "zone", "section", "slot")
+EMOJI_RULES = [
+    (r"burger", "\U0001F354"), (r"pizza", "\U0001F355"), (r"taco|mexican|burrito", "\U0001F32E"),
+    (r"barbecue|bbq|smokehouse", "\U0001F356"), (r"chicken|wings", "\U0001F357"),
+    (r"seafood|oyster|shrimp", "\U0001F990"), (r"jamaican|caribbean|jerk", "\U0001F334"),
+    (r"sushi|poke|japanese", "\U0001F363"), (r"asian|ramen|thai|vietnamese|chinese", "\U0001F962"),
+    (r"coffee|cafe|crepe", "\u2615"), (r"bakery|pastry|dessert", "\U0001F950"),
+    (r"brewery|brewpub|\bpub\b|\bbar\b|beer", "\U0001F37A"), (r"greek|halal|gyro|mediterranean", "\U0001F959"),
+    (r"sandwich|cheesesteak|philly|deli", "\U0001F96A"), (r"italian|pasta", "\U0001F35D"),
+    (r"latin|peruvian|south american", "\U0001F957"), (r"caterer|catering", "\U0001F37D\uFE0F"),
+    (r"food court", "\U0001F3EA"),
+]
 CSS = """
-:root{color-scheme:dark;--bg:#050409;--fg:#e9e6f2;--muted:#9a95ad;--amber:#f0b429}
+:root{color-scheme:dark;--bg:#050409;--fg:#f3f4f6;--muted:#9ca3af;--amber:#f0b429;--card:rgba(13,10,20,.85);--line:rgba(240,180,41,.2)}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.7 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.7 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden;min-height:100vh}
+.cosmic-bg-fixed{position:fixed;inset:0;z-index:-2;background:url(__BG__) no-repeat center center;background-size:cover}
+.cosmic-overlay{position:fixed;inset:0;z-index:-1;background:linear-gradient(135deg,rgba(5,4,9,.92) 0%,rgba(13,10,20,.88) 100%)}
 a{color:var(--amber)}
-header.site{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;padding:1rem 1.25rem;border-bottom:1px solid rgba(255,255,255,.08)}
-header.site a.brand{font-weight:700;letter-spacing:.12em;text-decoration:none}
-header.site nav a{margin-left:1rem;text-decoration:none}
-main{max-width:760px;margin:0 auto;padding:2rem 1.25rem 3rem}
-h1{font-size:2rem;line-height:1.2;margin:.25rem 0 1rem}
-.meta{color:var(--muted);font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;margin:0}
+h1,h2,h3{font-family:Cinzel,serif;font-weight:700;line-height:1.3}
+main{max-width:980px;margin:0 auto;padding:1.5rem 1.25rem 3rem}
 img{max-width:100%;height:auto;border-radius:12px}
-.content{overflow-wrap:anywhere}
-.content h2,.content h3{margin-top:2rem}
-footer{text-align:center;color:var(--muted);font-size:.85rem;padding:2rem 1rem}
+.gcm-nav{position:sticky;top:0;z-index:1000;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;padding:8px 20px;background:rgba(5,4,9,.92);backdrop-filter:blur(12px);border-bottom:1px solid rgba(240,180,41,.2)}
+.gcm-nav-logo{display:flex;align-items:center;min-height:48px}
+.gcm-nav-logo img{height:40px;width:auto;display:block;border-radius:0}
+.gcm-nav-menu{display:flex;align-items:center;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0}
+.gcm-nav-menu a{display:flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid transparent;border-radius:10px;color:#f3f4f6;font-size:.9rem;font-weight:500;text-decoration:none;transition:color .2s ease,border-color .2s ease,background .2s ease}
+.gcm-nav-menu a:hover,.gcm-nav-menu a[aria-current="page"]{color:#f0b429;border-color:rgba(240,180,41,.4);background:rgba(240,180,41,.08)}
+.gcm-nav-toggle{display:none;min-height:48px;padding:0 16px;background:rgba(13,10,20,.85);border:1px solid rgba(240,180,41,.3);border-radius:10px;color:#f0b429;font:inherit;font-size:.9rem;font-weight:600;cursor:pointer}
+@media (max-width:760px){.gcm-nav-toggle{display:block}.gcm-nav-menu{display:none;width:100%;flex-direction:column;align-items:stretch;padding-bottom:8px}.gcm-nav-menu.open{display:flex}}
+footer{text-align:center;padding:2.5rem 1.25rem;border-top:1px solid rgba(255,255,255,.05);color:var(--muted);font-size:.85rem;background:rgba(5,4,9,.9)}
+.gcm-footer-list{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 16px;list-style:none;margin:1rem 0 0;padding:0}
+.gcm-footer-list a{display:inline-block;padding:8px 4px;color:var(--muted);font-size:.8rem;text-decoration:none}
+.gcm-footer-list a:hover{color:var(--amber);text-decoration:underline}
 .crumbs{font-size:.85rem;color:var(--muted);margin:0 0 .5rem}
-.snapshot{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:1rem 1.25rem;margin:1rem 0}
+.eyebrow,.meta{color:var(--muted);font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;margin:0}
+.hero-band{display:flex;align-items:center;gap:1rem;padding:1.25rem 1.5rem;margin:1rem 0;border:1px solid var(--line);border-radius:16px;background:linear-gradient(135deg,rgba(240,180,41,.16),rgba(13,10,20,.9))}
+.hero-emoji{font-size:3rem;line-height:1}
+.hero-band h1,main>h1{margin:.1rem 0 .25rem;font-size:clamp(1.5rem,4vw,2.3rem)}
+.hero-band p{margin:.15rem 0}
+.panel{background:var(--card);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:1.25rem 1.5rem;margin:1rem 0;box-shadow:0 10px 30px rgba(0,0,0,.4);overflow-wrap:anywhere}
+.panel h2.sec,.panel>h2{font-size:1.2rem;margin:0 0 .75rem;color:var(--amber)}
+.panel h2.sec+*{margin-top:0}
+.content h2,.content h3{margin-top:1.75rem;color:var(--amber)}
+.content h2:first-child{margin-top:0}
+.content p{white-space:pre-wrap}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem;margin:1rem 0}
+@media (max-width:640px){.stat.wide{grid-column:1/-1}}
+.stat{background:var(--card);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:1rem 1.1rem}
+.stat .label{color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;margin:0 0 .4rem}
+.stat .big{font-family:Cinzel,serif;font-size:1.6rem;font-weight:700;line-height:1.1;margin:0}
+.stat .big.dim{color:var(--muted)}
+.stat .sub{color:var(--muted);font-size:.8rem;margin:.3rem 0 0;line-height:1.4}
+.stat-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem .8rem}
+.ring{--p:0;flex:none;width:64px;height:64px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--amber) calc(var(--p)*1%),rgba(255,255,255,.12) 0)}
+.ring span{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;background:#0d0a14;font-family:Cinzel,serif;font-weight:700}
+.access{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:.35rem .6rem;font-size:.85rem}
+.access li{display:flex;gap:.4rem;align-items:center}
+.access .tick{flex:none;display:inline-grid;place-items:center;width:1.3rem;height:1.3rem;border-radius:50%;font-size:.75rem;font-weight:700}
+.access .on .tick{background:var(--amber);color:#050409}
+.access .off{color:var(--muted)}
+.access .off .tick{border:1px dashed rgba(255,255,255,.35)}
+.sr{position:absolute;left:-9999px}
+.badge{display:inline-block;padding:.2rem .65rem;border-radius:999px;border:1px solid var(--line);background:rgba(240,180,41,.1);color:var(--amber);font-size:.8rem;font-weight:600}
+.badge.dim{background:transparent;color:var(--muted)}
 .snapshot dl{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1rem;margin:0}
 .snapshot dt{color:var(--muted)}
 .snapshot dd{margin:0;overflow-wrap:anywhere}
-h2.sec{font-size:1.3rem;margin:2rem 0 .5rem}
 .wrap{overflow-x:auto}
 table.facts{width:100%;border-collapse:collapse;font-size:.95rem}
-table.facts th,table.facts td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top}
+table.facts th,table.facts td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top}
 .note{color:var(--muted);font-size:.85rem}
-.banner{border:1px solid rgba(240,180,41,.5);border-radius:12px;padding:.6rem 1rem;margin:1rem 0}
-.disclaimer{border:1px solid rgba(240,180,41,.4);border-radius:12px;padding:1rem 1.25rem;margin:2rem 0;font-size:.9rem}
-.card{border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:.9rem 1.1rem;margin:0 0 .75rem}
-.card h2{font-size:1.1rem;margin:0 0 .25rem}
+.banner{border:1px solid rgba(240,180,41,.5);border-radius:12px;padding:.6rem 1rem;margin:1rem 0;background:rgba(240,180,41,.08)}
+.disclaimer{border:1px solid rgba(240,180,41,.4);border-radius:16px;padding:1rem 1.25rem;margin:1rem 0;font-size:.9rem;background:rgba(240,180,41,.05)}
+.card{background:var(--card);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:1rem 1.25rem;margin:0 0 .75rem;box-shadow:0 10px 30px rgba(0,0,0,.4);transition:transform .3s ease,border-color .3s ease,box-shadow .3s ease}
+.card:hover{transform:translateY(-3px);border-color:rgba(240,180,41,.5);box-shadow:0 15px 35px rgba(0,0,0,.6),0 0 15px rgba(240,180,41,.2)}
+.card h2{font-size:1.1rem;margin:0 0 .2rem}
+.card h2 a{color:var(--fg);text-decoration:none}
+.card h2 a:hover{color:var(--amber)}
 .card p{margin:.15rem 0;font-size:.95rem}
-details{margin:.75rem 0}
-details summary{cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.5rem}
+.chip{display:inline-block;padding:.15rem .6rem;border-radius:999px;font-size:.78rem;border:1px solid rgba(240,180,41,.3);background:rgba(240,180,41,.08)}
+.chip.dim{color:var(--muted);border-color:rgba(255,255,255,.15);background:transparent}
+details{margin:.25rem 0}
+details summary{cursor:pointer;color:var(--amber)}
 form.report label{display:block;margin:.5rem 0 .2rem}
-form.report input,form.report textarea{width:100%;padding:.6rem;font:inherit;color:var(--fg);background:rgba(255,255,255,.06);border:1px solid rgba(240,180,41,.35);border-radius:8px}
-form.report button{margin-top:.6rem;padding:.6rem 1.2rem;font:inherit;color:#050409;background:var(--amber);border:0;border-radius:8px;cursor:pointer}
+form.report input,form.report textarea{width:100%;padding:.6rem;font:inherit;color:var(--fg);background:rgba(5,4,9,.8);border:1px solid rgba(240,180,41,.3);border-radius:8px}
+form.report button{margin-top:.6rem;padding:.6rem 1.2rem;font:inherit;font-weight:600;color:#050409;background:var(--amber);border:0;border-radius:8px;cursor:pointer}
 .hp{position:absolute;left:-9999px}
-"""
+""".replace("__BG__", BG_IMAGE)
 
 
 def esc(value):
@@ -217,7 +288,8 @@ def fetch_rows(table, order, select="*", extra=""):
     rows = []
     offset = 0
     while True:
-        url = (f"{SUPABASE_URL}/rest/v1/{table}?select={select}&order={order}"
+        order_part = f"&order={order}" if order else ""
+        url = (f"{SUPABASE_URL}/rest/v1/{table}?select={select}{order_part}"
                f"&limit={PAGE_SIZE}&offset={offset}")
         if extra:
             url += "&" + extra
@@ -263,12 +335,172 @@ def blog_items(rows):
     return items
 
 
+NAV_JS = ("<script>(function(){var b=document.querySelector('.gcm-nav-toggle'),"
+          "m=document.getElementById('gcm-nav-menu');if(!b||!m)return;"
+          "b.addEventListener('click',function(){var o=m.classList.toggle('open');"
+          "b.setAttribute('aria-expanded',o?'true':'false');});})();</script>")
+
+
+def is_current(url, path):
+    url = (url or "").rstrip("/") or "/"
+    here = (path or "").rstrip("/") or "/"
+    if url == "/":
+        return here == "/"
+    return here == url or here.startswith(url + "/")
+
+
+def nav_html(path):
+    items = []
+    for label, url in NAV_LINKS:
+        current = ' aria-current="page"' if is_current(url, path) else ""
+        items.append(f'<li><a href="{esc(url)}"{current}>{esc(label)}</a></li>')
+    links = "".join(items)
+    return ('<div class="gcm-nav" role="navigation" aria-label="Main">'
+            f'<a class="gcm-nav-logo" href="/"><img src="{esc(DEFAULT_IMAGE)}" alt="God Child Media" width="40" height="40"></a>'
+            '<button type="button" class="gcm-nav-toggle" aria-expanded="false" aria-controls="gcm-nav-menu">Menu</button>'
+            f'<ul id="gcm-nav-menu" class="gcm-nav-menu">{links}</ul></div>')
+
+
+def pick(row, names):
+    for name in names:
+        if row.get(name) not in (None, ""):
+            return row[name]
+    return None
+
+
+def load_site_links():
+    global NAV_LINKS, FOOTER_LINKS
+    try:
+        rows = fetch_rows("site_links", "")
+    except SystemExit:
+        print("site_links could not be read; using the default menu")
+        return
+    nav, foot = [], []
+    for row in rows:
+        label, url = pick(row, LABEL_KEYS), pick(row, URL_KEYS)
+        if not label or not url:
+            continue
+        url = str(url).strip()
+        if not (url.startswith("/") or safe_url(url)):
+            continue
+        active_key = next((k for k in ACTIVE_KEYS if k in row), None)
+        if active_key and row[active_key] in (False, 0, "false", "f"):
+            continue
+        order = next((row[k] for k in ORDER_KEYS if isinstance(row.get(k), (int, float))), 0)
+        place = str(pick(row, PLACE_KEYS) or "").lower()
+        entry = (order, str(label).strip(), url)
+        if not place or place in ("both", "all"):
+            nav.append(entry)
+            foot.append(entry)
+        elif "foot" in place:
+            foot.append(entry)
+        else:
+            nav.append(entry)
+    nav.sort(key=lambda e: e[0])
+    foot.sort(key=lambda e: e[0])
+    if nav:
+        NAV_LINKS = [(label, url) for _, label, url in nav]
+    if foot:
+        FOOTER_LINKS = [(label, url) for _, label, url in foot]
+    columns = sorted(rows[0].keys()) if rows else []
+    print(f"site_links: {len(NAV_LINKS)} menu links, {len(FOOTER_LINKS)} footer links (columns: {', '.join(columns)})")
+
+
+def listing_emoji(row):
+    text = " ".join([row.get("primary_category") or ""] + list(row.get("all_categories") or [])).lower()
+    for pattern, emoji in EMOJI_RULES:
+        if re.search(pattern, text):
+            return emoji
+    return "\U0001F69A" if row.get("business_type") == "food_truck" else "\U0001F37D\uFE0F"
+
+
+def hub_emoji(hub):
+    path = hub["path"]
+    if "wheelchair" in path:
+        return "\u267F"
+    if "food-trucks" in path:
+        return "\U0001F69A"
+    if "perfect-health" in path:
+        return "\u2B50"
+    if "/neighborhood/" in path:
+        return "\U0001F4CD"
+    return listing_emoji(hub["items"][0]["row"]) if hub["items"] else "\U0001F37D\uFE0F"
+
+
+def hero(emoji, eyebrow, title, extra=""):
+    return ('<div class="hero-band">'
+            f'<span class="hero-emoji" aria-hidden="true">{emoji}</span>'
+            f'<div><p class="eyebrow">{esc(eyebrow)}</p><h1>{esc(title)}</h1>{extra}</div></div>')
+
+
+def wrap(inner):
+    return f'<section class="panel">{inner}</section>' if inner and inner.strip() else ""
+
+
+def stat_strip(model):
+    row = model["row"]
+    if row.get("rating") is not None:
+        bits = []
+        if row.get("review_count"):
+            bits.append(f"about {int(row['review_count']):,} reviews")
+        when = month_year(row.get("rating_as_of"))
+        bits.append("as of " + when if when else "date not recorded")
+        rating = ('<p class="big">\u2605 ' + s(row["rating"]) + '</p><p class="sub">'
+                  + esc(", ".join(bits)) + "</p>")
+    else:
+        rating = '<p class="big dim">--</p><p class="sub">No rating on file</p>'
+
+    health_rec = model["health"]
+    graded = next((r for r in model["records"] if r.get("record_type") == "health_inspection"
+                   and r.get("result") == "found" and r.get("grade")), None)
+    if health_rec:
+        pct = max(0, min(100, int(health_rec["score"])))
+        sub = []
+        if health_rec.get("grade"):
+            sub.append("Grade " + s(health_rec["grade"]))
+        sub.append("record date " + s(day(health_rec["record_date"])) if health_rec.get("record_date")
+                   else "record date not recorded")
+        health = (f'<div class="stat-row"><div class="ring" style="--p:{pct}"><span>{s(health_rec["score"])}</span></div>'
+                  f'<p class="sub">{esc(", ".join(sub))}</p></div>')
+    elif graded:
+        health = ('<p class="big">Grade ' + s(graded["grade"]) + '</p>'
+                  '<p class="sub">No numeric score on file</p>')
+    else:
+        health = '<p class="big dim">--</p><p class="sub">No inspection record on file</p>'
+
+    items = []
+    for key, label in WHEELCHAIR:
+        on = key in model["access"]
+        tick = "\u2713" if on else "?"
+        state = "reported accessible" if on else "not recorded"
+        css = "on" if on else "off"
+        items.append(f'<li class="{css}" title="{label}: {state}"><span class="tick" aria-hidden="true">{tick}</span>'
+                     f'{label}<span class="sr"> {state}</span></li>')
+    access = '<ul class="access">' + "".join(items) + "</ul>"
+
+    humans = sum(1 for v in model["verifs"]
+                 if v.get("checked_by_kind") == "human" and v.get("result") in ("confirmed", "corrected"))
+    if humans:
+        plural_s = "" if humans == 1 else "s"
+        checks = (f'<p class="big">{humans}</p><p class="sub"><span class="badge">Human checked</span> '
+                  f'{humans} check{plural_s} logged</p>')
+    else:
+        checks = '<p class="big dim">0</p><p class="sub"><span class="badge dim">Not yet checked</span></p>'
+
+    return ('<div class="stats">'
+            f'<div class="stat"><p class="label">Public review rating</p>{rating}</div>'
+            f'<div class="stat"><p class="label">Health inspection</p>{health}</div>'
+            f'<div class="stat wide"><p class="label">Wheelchair access</p>{access}</div>'
+            f'<div class="stat wide"><p class="label">Checks by people</p>{checks}</div>'
+            '</div>')
+
+
 def page(title, description, path, main_html, image, jsonld, og_type="article"):
     canonical = SITE + path
     full_title = f"{title} | {SITE_NAME}"
     ld = json.dumps(jsonld, ensure_ascii=False).replace("</", "<\\/")
     og_image = image or DEFAULT_IMAGE
-    index_link = f'<a href="{esc(INDEX_NAV)}">Business Index</a>' if INDEX_NAV else ""
+    footer_links = "".join(f'<li><a href="{esc(url)}">{esc(label)}</a></li>' for label, url in FOOTER_LINKS)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -284,13 +516,19 @@ def page(title, description, path, main_html, image, jsonld, og_type="article"):
 <meta property="og:url" content="{esc(canonical)}">
 <meta property="og:image" content="{esc(og_image)}">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="{esc(FONTS_URL)}" rel="stylesheet">
 <script type="application/ld+json">{ld}</script>
 <style>{CSS}</style>
 </head>
 <body>
-<header class="site"><a class="brand" href="/">GOD CHILD MEDIA</a><nav><a href="/">Home</a><a href="/blog/">Transmissions</a>{index_link}</nav></header>
+<div class="cosmic-bg-fixed"></div>
+<div class="cosmic-overlay"></div>
+{nav_html(path)}
 {main_html}
-<footer>{esc(SITE_NAME)} \u00b7 For Those Who Raise Dreams</footer>
+<footer><p>&copy; {date.today().year} {esc(SITE_NAME)}. For Those Who Raise Dreams.</p><ul class="gcm-footer-list">{footer_links}</ul></footer>
+{NAV_JS}
 </body>
 </html>
 """
@@ -303,7 +541,7 @@ def post_page(item):
     video_html = (f'<p><a href="{esc(item["video"])}" rel="noopener">Watch the video</a></p>'
                   if item["video"] else "")
     main_html = f"""<main>
-<article>
+<article class="panel">
 <p class="meta">{meta}</p>
 <h1>{esc(item["title"])}</h1>
 {image_html}
@@ -485,21 +723,27 @@ def record_summary(rec):
 
 def card(model):
     row = model["row"]
-    facts = []
+    chips = []
     if row.get("rating") is not None:
-        text = f"Rating {s(row['rating'])}"
+        text = "\u2605 " + s(row["rating"])
         if row.get("review_count"):
-            text += f" ({int(row['review_count']):,} reviews)"
-        facts.append(text)
+            text += f" \u00b7 about {int(row['review_count']):,} reviews"
+        chips.append(f'<span class="chip">{text}</span>')
     if model["health"]:
-        facts.append(f"Health score {s(model['health']['score'])}")
+        chips.append(f'<span class="chip">Health {s(model["health"]["score"])}</span>')
     if model["access"]:
-        facts.append("Wheelchair access reported: " + ", ".join(
-            label.lower() for key, label in WHEELCHAIR if key in model["access"]))
-    facts_text = DOT.join(facts)
-    facts_html = '<p class="note">' + facts_text + "</p>" if facts else ""
-    return (f'<div class="card"><h2><a href="{esc(model["path"])}">{esc(row["name"])}</a></h2>'
-            f'<p>{esc(address_line(row))}</p>{facts_html}</div>')
+        count = len(model["access"])
+        chips.append(f'<span class="chip">Access reported: {count} of 4</span>')
+    else:
+        chips.append('<span class="chip dim">Access not recorded</span>')
+    if any(v.get("checked_by_kind") == "human" and v.get("result") in ("confirmed", "corrected")
+           for v in model["verifs"]):
+        chips.append('<span class="chip">Human checked</span>')
+    chips_html = '<div class="chips">' + "".join(chips) + "</div>"
+    emoji = listing_emoji(row)
+    return (f'<div class="card"><h2><span aria-hidden="true">{emoji}</span> '
+            f'<a href="{esc(model["path"])}">{esc(row["name"])}</a></h2>'
+            f'<p class="note">{esc(address_line(row))}</p>{chips_html}</div>')
 
 
 def disclaimer_html(raw):
@@ -675,22 +919,25 @@ def listing_page(model, raw):
         verification = ('<h2 class="sec">Checks on this listing</h2>'
                         '<p>No human check has been logged for this listing yet.</p>')
 
+    glance = '<h2 class="sec">At a glance</h2>' + snapshot
+    hero_html = hero(listing_emoji(row), re.sub(r"<[^>]+>", "", meta), name,
+                     "<p>" + esc(address_line(row)) + "</p>")
     main_html = f"""<main>
 <p class="crumbs"><a href="/">Home</a> \u203a <a href="{esc(county_path)}">{esc(county_label)}</a></p>
-<p class="meta">{meta}</p>
-<h1>{esc(name)}</h1>
+{hero_html}
 {banner}
-{snapshot}
-{commentary}
-{access}
-{records}
-{details}
-{site_html}
-{related}
-{provenance}
-{verification}
+{stat_strip(model)}
+{wrap(glance)}
+{wrap(commentary)}
+{wrap(access)}
+{wrap(records)}
+{wrap(details)}
+{wrap(site_html)}
+{wrap(related)}
+{wrap(provenance)}
+{wrap(verification)}
 {disclaimer_html(raw)}
-{report_form(model)}
+{wrap(report_form(model))}
 </main>"""
 
     desc_bits = [f"{name} at {address_line(row)}."]
@@ -718,11 +965,13 @@ def listing_page(model, raw):
 def hub_page(county, hub, raw):
     county_path = f"/georgia/{county['slug']}/"
     cards = "".join(card(m) for m in hub["items"])
+    hero_html = hero(hub_emoji(hub), f"{county.get('name')} County, GA", hub["title"],
+                     "<p>" + esc(hub["intro"]) + "</p>")
+    total = len(hub["items"])
     main_html = f"""<main>
 <p class="crumbs"><a href="/">Home</a> \u203a <a href="{esc(county_path)}">{esc(county.get('name'))} County, GA</a></p>
-<h1>{esc(hub['title'])}</h1>
-<p>{esc(hub['intro'])}</p>
-<p class="note">{len(hub['items'])} listings</p>
+{hero_html}
+<p class="note">{total} listings</p>
 {cards}
 {disclaimer_html(raw)}
 </main>"""
@@ -794,20 +1043,23 @@ def make_hubs(county, models):
 def county_page(county, models, hubs, raw):
     county_path = f"/georgia/{county['slug']}/"
     cname = f"{county.get('name')} County, GA"
+    ordered = sorted(models, key=lambda m: m["row"]["name"].lower())
     hub_links = ""
     if hubs:
-        hub_links = ('<h2 class="sec">Browse by topic</h2><ul>' + "".join(
-            f'<li><a href="{esc(h["path"])}">{esc(h["title"])}</a> ({len(h["items"])})</li>'
-            for h in hubs) + "</ul>")
-    cards = "".join(card(m) for m in sorted(models, key=lambda m: m["row"]["name"].lower()))
+        items = "".join(
+            f'<li><a href="{esc(h["path"])}">{esc(h["title"])}</a> ({len(h["items"])})</li>' for h in hubs)
+        hub_links = wrap('<h2 class="sec">Browse by topic</h2><ul>' + items + "</ul>")
+    cards = "".join(card(m) for m in ordered)
     intro = (f"Restaurants, food trucks and caterers in {cname}, with public records, accessibility "
              "details, human checks and the source of each fact.")
+    hero_html = hero("\U0001F5FA\uFE0F", "Business Index", f"Restaurants and food trucks in {cname}",
+                     "<p>" + esc(intro) + "</p>")
+    total = len(models)
     main_html = f"""<main>
 <p class="crumbs"><a href="/">Home</a></p>
-<h1>Restaurants and food trucks in {esc(cname)}</h1>
-<p>{esc(intro)}</p>
+{hero_html}
 {hub_links}
-<h2 class="sec">All listings ({len(models)})</h2>
+<h2 class="sec">All listings ({total})</h2>
 {cards}
 {disclaimer_html(raw)}
 </main>"""
@@ -815,7 +1067,7 @@ def county_page(county, models, hubs, raw):
           "name": f"Restaurants and food trucks in {cname}", "url": SITE + county_path,
           "mainEntity": {"@type": "ItemList", "itemListElement": [
               {"@type": "ListItem", "position": i + 1, "url": SITE + m["path"], "name": m["row"]["name"]}
-              for i, m in enumerate(sorted(models, key=lambda m: m["row"]["name"].lower()))]}}
+              for i, m in enumerate(ordered)]}}
     return page(f"Restaurants and food trucks in {cname}", clip(intro), county_path, main_html, "", ld, "website")
 
 
@@ -919,6 +1171,7 @@ def write_sitemap(items, index_entries):
 
 def main():
     global INDEX_NAV
+    load_site_links()
     rows = fetch_rows("posts", "created_at.desc,slug.asc")
     items = blog_items(rows)
     if not items:
